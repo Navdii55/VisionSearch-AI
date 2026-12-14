@@ -1,0 +1,245 @@
+[
+  {
+    "id": "3f68d660d5fd07e5",
+    "source": "https://www.flickr.com/photos/7174132@N05/3878609409",
+    "author": "Jess Pac",
+    "title": "Water bottle",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/3f68d660d5fd07e5.jpg",
+    "boxes": [
+      {
+        "category": "water bottle",
+        "xyxy_normalized": [
+          0.1286031,
+          0.105882354,
+          0.6097561,
+          1.0
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "435d906eb2bbc878",
+    "source": "https://www.flickr.com/photos/acidpix/5276981786",
+    "author": "Acid Pix",
+    "title": "Thinkpad Totalview X100E vs X61S",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/435d906eb2bbc878.jpg",
+    "boxes": [
+      {
+        "category": "laptop",
+        "xyxy_normalized": [
+          0.019174041,
+          0.14823009,
+          0.9705015,
+          0.84513277
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "5185966a8046f472",
+    "source": "https://www.flickr.com/photos/macnotes/3239929614",
+    "author": "MAC NOTES",
+    "title": "Apple iPhone 3G frontal",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/5185966a8046f472.jpg",
+    "boxes": [
+      {
+        "category": "smartphone",
+        "xyxy_normalized": [
+          0.03960396,
+          0.02631579,
+          0.93564355,
+          0.90394735
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "5825bc5eb83d4152",
+    "source": "https://www.flickr.com/photos/ian_d/220924921",
+    "author": "Ian Dick",
+    "title": "k800i Rear.jpg",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/5825bc5eb83d4152.jpg",
+    "boxes": [
+      {
+        "category": "smartphone",
+        "xyxy_normalized": [
+          0.012,
+          0.112,
+          0.984,
+          0.87733334
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "6463145caf94b8a6",
+    "source": "https://www.flickr.com/photos/fuzzcat/8291741616",
+    "author": "Kate Haskell",
+    "title": "Who got an awesome new mouse out of the blue because her boss is awesome? This gal!",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/6463145caf94b8a6.jpg",
+    "boxes": [
+      {
+        "category": "computer mouse",
+        "xyxy_normalized": [
+          0.05956679,
+          0.14079422,
+          0.92057765,
+          0.9097473
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "6aa4ff893e357650",
+    "source": "https://www.flickr.com/photos/katielips/65462091",
+    "author": "Katie Lips",
+    "title": "Simon",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/6aa4ff893e357650.jpg",
+    "boxes": [
+      {
+        "category": "person",
+        "xyxy_normalized": [
+          0.0,
+          0.0,
+          0.79833335,
+          0.99777776
+        ],
+        "occluded": true,
+        "truncated": true
+      }
+    ]
+  },
+  {
+    "id": "7408fef212a5d3bc",
+    "source": "https://www.flickr.com/photos/photographingtravis/15297573662",
+    "author": "Travis Wise",
+    "title": "Computer setup",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/7408fef212a5d3bc.jpg",
+    "boxes": [
+      {
+        "category": "computer mouse",
+        "xyxy_normalized": [
+          0.8625,
+          0.65208334,
+          1.0,
+          0.93541664
+        ],
+        "occluded": false,
+        "truncated": false
+      },
+      {
+        "category": "keyboard",
+        "xyxy_normalized": [
+          0.0,
+          0.70416665,
+          0.8828125,
+          1.0
+        ],
+        "occluded": false,
+        "truncated": true
+      },
+      {
+        "category": "person",
+        "xyxy_normalized": [
+          0.0,
+          0.25208333,
+          0.0359375,
+          0.47916666
+        ],
+        "occluded": false,
+        "truncated": true
+      },
+      {
+        "category": "laptop",
+        "xyxy_normalized": [
+          0.0484375,
+          0.0,
+          0.5359375,
+          0.68541664
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "854bbae71c1315f0",
+    "source": "https://www.flickr.com/photos/onepointfour/6526607393",
+    "author": "Dustin Gaffke",
+    "title": "ThinkTank Street Walker Pro",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/854bbae71c1315f0.jpg",
+    "boxes": [
+      {
+        "category": "backpack",
+        "xyxy_normalized": [
+          0.14675052,
+          0.08553655,
+          0.9035639,
+          0.91290826
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "af3afc5e442f53cb",
+    "source": "https://www.flickr.com/photos/sonictk/336250435",
+    "author": "sonictk",
+    "title": "Parker Vacumatic",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/af3afc5e442f53cb.jpg",
+    "boxes": [
+      {
+        "category": "pen",
+        "xyxy_normalized": [
+          0.0,
+          0.048780486,
+          0.87334317,
+          0.8226164
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  },
+  {
+    "id": "e918ca45aa73171c",
+    "source": "https://www.flickr.com/photos/joeshlabotnik/443477863",
+    "author": "Joe Shlabotnik",
+    "title": "French Keyboard",
+    "license": "https://creativecommons.org/licenses/by/2.0/",
+    "download": "https://open-images-dataset.s3.amazonaws.com/validation/e918ca45aa73171c.jpg",
+    "boxes": [
+      {
+        "category": "keyboard",
+        "xyxy_normalized": [
+          0.0,
+          0.09166667,
+          1.0,
+          0.8020833
+        ],
+        "occluded": false,
+        "truncated": false
+      }
+    ]
+  }
+]
