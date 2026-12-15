@@ -6,6 +6,7 @@ from pathlib import Path
 from huggingface_hub import hf_hub_download, snapshot_download
 
 from backend.core.config import DetectionConfig, MODEL_ID, MODEL_REVISION
+from backend.models.sam2 import config as sam2
 
 IMAGE_REPO = "huggingface/documentation-images"
 IMAGE_REVISION = "6c9281a0d8895d8236d4f47ea85cedade950b29e"
@@ -31,6 +32,7 @@ def prepare_snapshot(model, revision, files, options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clip", action="store_true", help="Also prepare the optional OpenAI CLIP weights.")
+    parser.add_argument("--sam2", action="store_true", help="Also prepare the pinned SAM 2.1 Tiny weights.")
     parser.add_argument("--check-only", action="store_true", help="Verify the existing cache without network access.")
     args = parser.parse_args()
     try:
@@ -45,6 +47,8 @@ def main():
             from backend.models.clip.verifier import CLIP_ID, CLIP_REVISION
 
             prepare_snapshot(CLIP_ID, CLIP_REVISION, CLIP_FILES, options)
+        if args.sam2:
+            prepare_snapshot(sam2.MODEL_ID, sam2.MODEL_REVISION, sam2.MODEL_FILES, options)
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"Checkpoint preparation failed: {error}\n")
 

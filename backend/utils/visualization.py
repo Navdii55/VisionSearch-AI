@@ -24,8 +24,8 @@ def draw_text(canvas, text, point, scale, color=PALE, thickness=1):
     cv2.putText(canvas, text, point, FONT, scale, color, thickness, cv2.LINE_AA)
 
 
-def render_detection(run: DetectionRun) -> np.ndarray:
-    image = rgb_to_bgr(run.image)
+def render_detection(run: DetectionRun, *, image=None, boxes=True) -> np.ndarray:
+    image = rgb_to_bgr(run.image) if image is None else image
     height, width = image.shape[:2]
     result = run.result
     canvas_width = max(640, width)
@@ -50,7 +50,8 @@ def render_detection(run: DetectionRun) -> np.ndarray:
     for index, line in enumerate([*query_lines, *count_lines], start=2):
         draw_text(canvas, line, (17, index * line_height), scale, PALE, thickness)
 
-    draw_boxes(canvas, result["detections"], (offset, header, width, height), scale)
+    if boxes:
+        draw_boxes(canvas, result["detections"], (offset, header, width, height), scale)
     return canvas
 
 

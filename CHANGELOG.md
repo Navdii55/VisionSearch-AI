@@ -1,11 +1,28 @@
 # Changelog
 
+## v0.3.0 — Phases 3 and 3.1
+
+### Phase 3
+
+- Added optional local SAM 2.1 Tiny image and live segmentation, binary mask exports, and screenshots matched to the SAM source frame.
+- Added bounded temporal propagation, session-level object IDs, mask loss checks, and conservative reacquisition through periodic Grounding DINO detection.
+- Native OpenCV replay measured 1.50 SAM mask updates/s and 672 ms median mask age on the RTX 2050.
+
+### Phase 3.1
+
+- Added frame-aligned webcam masks using the existing optical flow between SAM 2 updates. The delayed inset remains available with `I` or `--mask-inset`.
+- Warmed CUDA live models on the inference worker and enabled FP16 autocast by default for CUDA sessions launched with segmentation. Retained FP32 overrides and CPU fallback.
+- Avoided duplicate SAM passes during re-detection and refreshed DINO when SAM lost an object or its bounded window closed.
+- Kept screenshots aligned to exported masks and preserved detection-only mode.
+- Measured 20.84 and 20.42 flow updates/s for two and three objects in headless replay, with 1.87 fresh SAM updates/s in both profiles. Peak reserved CUDA memory was 2,126 MiB.
+- Recorded 45 passing offline tests and successful operator webcam testing. Broader segmentation accuracy and long-session stability remain open.
+
 ## v0.2.1 — Phase 2.1
 
 - Added optional phrase-scoped scoring, explicit model evidence, conservative synonyms, and same-category duplicate filtering.
 - Evaluated optional CLIP crop verification on CPU and CUDA, with configurable live device selection.
 - Added bounded optical-flow tracking, temporal confirmation, labeled accuracy tests, and repeatable replay benchmarks.
-- Prepared the initial public release candidate with model setup instructions, third-party notices, and publishing exclusions.
+- Documented model setup, third-party notices, and publishing exclusions.
 
 ## Phase 2 — Live webcam detection
 

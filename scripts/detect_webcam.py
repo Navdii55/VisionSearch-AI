@@ -13,12 +13,19 @@ from time import monotonic
 import cv2
 
 from backend.core.config import DetectionConfig
+from backend.core.device import resolve_device
 from backend.models.grounding_dino.detector import GroundingDinoDetector
+from backend.models.sam2.config import MODEL_ID as SAM_MODEL, MODEL_REVISION as SAM_REVISION
+from backend.models.sam2.predictor import Sam2Predictor
+from backend.services.mask_tracking import MaskTracking
+from backend.services.segmentation import VIEWS, mask_artifacts, paint_masks
 from backend.services.query_processor import phrase_key
 from backend.services.webcam_session import Telemetry, WebcamSession
 from backend.utils.result_exporter import export_result
 from backend.utils.video_capture import BACKENDS, CameraSettings, CameraSource
+from backend.utils.visualization import draw_boxes
 from backend.utils.webcam_overlay import render_webcam
+from scripts.sam_arguments import add_sam_arguments, sam_settings
 
 WINDOW = "VisionSearch AI | Live detection"
 LOGGER = logging.getLogger(__name__)
@@ -51,6 +58,8 @@ def add_live_arguments(parser):
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--camera-fps", type=int, default=30)
     parser.add_argument("--backend", choices=("auto", *BACKENDS), default="auto")
+    add_sam_arguments(parser)
+    parser.add_argument("--mask-inset", action="store_true", help="Show the original SAM result in an inset.")
 
 
 def live_config(args, **extra):
@@ -63,7 +72,11 @@ def live_config(args, **extra):
         value = getattr(args, name)
         if value is not None or f"VISIONSEARCH_{name.upper()}" not in os.environ:
             options[name] = default if value is None else value
-    return DetectionConfig.from_env(**options)
+    config = DetectionConfig.from_env(**options)
+    if (args.segment and args.precision is None and "VISIONSEARCH_PRECISION" not in os.environ
+            and resolve_device(config.device).type == "cuda"):
+        config = replace(config, precision="amp-fp16")
+    return config
 
 
 def camera_settings(args):
@@ -78,12 +91,23 @@ def create_session(args, source, detector):
     if args.clip_device:
         from backend.models.clip.verifier import ClipVerifier
         verifier = ClipVerifier(detector.config.cache_dir, args.clip_device)
-    return WebcamSession(source, detector, query=args.query, min_interval=args.min_interval,
+    engine = MaskTracking(Sam2Predictor(sam_settings(args, detector, stale=stale, live=True), video=True))
+    session = WebcamSession(source, detector, query=args.query, min_interval=args.min_interval,
                          stale_seconds=stale, synonyms=args.synonyms, tracking=args.tracking,
-                         confirmations=args.confirm_updates, strong_score=args.strong_score, verifier=verifier)
+                         confirmations=args.confirm_updates, strong_score=args.strong_score, verifier=verifier,
+                         mask_engine=engine, segment=args.segment, mask_tracking=args.tracking, warmup=True)
+    session.mask_view = args.mask_view
+    session.mask_opacity = args.mask_opacity
+    session.mask_inset = args.mask_inset
+    return session
 
 
 def overlay_detections(view):
+    if view.detection and view.detection.segmentation is not None:
+        return [{**item.detection, "box_xyxy": item.mask.box, "detection_id": item.object_id,
+                 "state": item.state, "origin": "SAM+flow" if view.mask_instances is not None and
+                 view.frame.sequence != view.detection.frame.sequence else "SAM"}
+                for item in (view.detection.segmentation.instances if view.mask_instances is None else view.mask_instances)]
     if view.tracking is not None:
         return [{**asdict(track.detection), "box_xyxy": track.box_xyxy, "detection_id": track.track_id,
                  "state": track.state, "origin": track.origin, "source_sequence": track.source_sequence,
@@ -96,14 +120,30 @@ def overlay_detections(view):
 def screenshot(session, output_dir):
     view = session.view()
     detection = view.detection
-    frame = detection.frame if detection and view.tracking is None else view.frame
+    masks = detection.segmentation if detection else None
+    aligned = bool(masks and view.mask_instances and not getattr(session, "mask_inset", False))
+    frame = detection.frame if detection and (masks is not None or view.tracking is None) else view.frame
+    if aligned:
+        frame = view.frame
+    elif masks is not None:
+        view = replace(view, mask_instances=None)
     if frame is None:
         return None
     if detection:
         view = replace(view, telemetry=Telemetry.from_result(detection.inference))
     detections = overlay_detections(view)
-    canvas = render_webcam(frame, view, detections, str(session.detector.device),
-                           synchronized=detection is not None)
+    images = None
+    if masks is not None:
+        mode, opacity = session.mask_view, session.mask_opacity
+        instances = view.mask_instances if aligned else masks.instances
+        images = mask_artifacts(frame.bgr, instances, opacity)
+        painted = replace(frame, bgr=paint_masks(frame.bgr, instances, mode, opacity))
+        canvas = frame.bgr if mode == "original" else render_webcam(
+            painted, view, detections if mode in {"boxes", "both"} else [],
+            str(session.detector.device), synchronized=True)
+    else:
+        canvas = render_webcam(frame, view, detections, str(session.detector.device),
+                               synchronized=detection is not None)
     config = session.detector.config
     metadata = {
         "saved_at": datetime.now(timezone.utc).isoformat(),
@@ -116,19 +156,61 @@ def screenshot(session, output_dir):
         "device": str(session.detector.device), "precision": config.precision,
         "model": config.model_id, "revision": config.model_revision,
         "detection_frame_sequence": frame.sequence if detections or (detection and view.tracking is None) else None,
-        "ai_source_sequence": detection.frame.sequence if detection else None,
+        "ai_source_sequence": masks.anchor_sequence if masks else detection.frame.sequence if detection else None,
         "ai_candidates": [asdict(item) for item in detection.inference.detections] if detection else [],
         "detection_completed_monotonic_s": detection.completed_at if detection else None,
         "detection_age_s": view.tracking.age_s if view.tracking is not None else view.detection_age_s if detection else None,
         "total_detections": len(detections), "detections": detections,
         "category_counts": dict(Counter(phrase_key(row["label"]) for row in detections
                                         if row["state"] == "confirmed")) if view.tracking is not None else (
+            dict(Counter(phrase_key(row["label"]) for row in detections)) if masks is not None else
             detection.category_counts if detection else {}
         ),
         "timings_ms": asdict(detection.inference.timings) if detection else None,
         "verification_ms": view.telemetry.verification_ms if view.telemetry else None,
     }
-    return export_result(output_dir / "screenshots", metadata, canvas)
+    if masks is not None:
+        metadata["segmentation"] = {"model": SAM_MODEL, "revision": SAM_REVISION,
+                                    "propagated": masks.propagated, "latency_ms": masks.latency_ms,
+                                    "sam_frame_sequence": detection.frame.sequence,
+                                    "flow_projected": frame.sequence != detection.frame.sequence,
+                                    "objects": [item.metadata(frame.sequence, view.search.generation)
+                                                for item in instances]}
+    return export_result(output_dir / "screenshots", metadata, canvas, images=images)
+
+
+def mask_preview(frame, detection, mode, opacity):
+    if frame is None or detection is None or detection.segmentation is None or mode == "original":
+        return frame
+    source = detection.frame.bgr
+    instances = detection.segmentation.instances
+    preview = paint_masks(source, instances, mode, opacity)
+    height, width = preview.shape[:2]
+    if mode in {"boxes", "both"}:
+        preview = preview.copy()
+        rows = [{**item.detection, "box_xyxy": item.mask.box, "detection_id": item.object_id,
+                 "state": item.state} for item in instances]
+        draw_boxes(preview, rows, (0, 0, width, height), .50)
+    canvas = frame.bgr.copy()
+    cols = max(1, canvas.shape[1] * 2 // 5)
+    rows = min(max(1, round(height * cols / width)), canvas.shape[0])
+    canvas[:rows, -cols:] = cv2.resize(preview, (cols, rows))
+    return replace(frame, bgr=canvas)
+
+
+def preview_canvas(view, mode, opacity, inset, device, **hud):
+    frame = view.frame
+    drawn = overlay_detections(view)
+    if view.detection and view.detection.segmentation is not None:
+        if inset:
+            frame = mask_preview(frame, view.detection, mode, opacity)
+            view = replace(view, mask_inset=True)
+        elif view.mask_instances and mode != "original":
+            frame = replace(frame, bgr=paint_masks(frame.bgr, view.mask_instances, mode, opacity,
+                                                   labels=mode != "both"))
+        if inset or mode not in {"boxes", "both"}:
+            drawn = []
+    return render_webcam(frame, view, drawn, device, **hud)
 
 
 def run_preview(session, output_dir):
@@ -139,29 +221,22 @@ def run_preview(session, output_dir):
     next_hud = 0.
     last_frame = None
     last_render = None
-    last_detection = None
-    drawn = []
     try:
         cv2.resizeWindow(WINDOW, 1100, 720)
         session.start()
         while not session.stopped.is_set():
             view = session.view()
             sequence = view.frame.sequence if view.frame else None
-            signal = (sequence, view.search.generation, view.detection is not None, editor, notice)
+            signal = (sequence, view.search.generation, view.detection.update_index if view.detection else None,
+                      view.detection.frame.sequence if view.detection else None, editor, notice)
             now = monotonic()
             if signal != last_render or now >= next_hud:
-                if view.tracking is not None:
-                    drawn = overlay_detections(view)
-                elif not view.detection:
-                    drawn = []
-                elif last_render is None or last_detection is not view.detection:
-                    drawn = overlay_detections(view)
-                canvas = render_webcam(view.frame, view, drawn, device, editor=editor, notice=notice)
+                canvas = preview_canvas(view, session.mask_view, session.mask_opacity,
+                                        getattr(session, "mask_inset", False), device, editor=editor, notice=notice)
                 cv2.imshow(WINDOW, canvas)
                 if sequence is not None and sequence != last_frame:
                     session.record_display()
                 last_frame, last_render = sequence, signal
-                last_detection = view.detection
                 next_hud = now + .1
             key = cv2.waitKeyEx(5)
             try:
@@ -199,6 +274,24 @@ def run_preview(session, output_dir):
             elif command in THRESHOLD_KEYS:
                 session.adjust_threshold(*THRESHOLD_KEYS[command])
                 notice = ""
+            elif command == "m" and session.mask_engine is not None:
+                session.change_segmentation(toggle=True)
+                notice = "Segmentation mode toggled."
+            elif command == "t" and session.mask_engine is not None:
+                session.change_segmentation(tracking=True)
+                notice = "Temporal SAM 2 tracking toggled."
+            elif command == "x" and session.mask_engine is not None:
+                session.change_segmentation()
+                notice = "Tracking state reset."
+            elif command == "v" and session.mask_engine is not None:
+                session.mask_view = VIEWS[(VIEWS.index(session.mask_view) + 1) % len(VIEWS)]
+                notice = f"Mask view: {session.mask_view}."
+            elif command == "i" and session.mask_engine is not None:
+                session.mask_inset = not getattr(session, "mask_inset", False)
+                notice = "Delayed SAM inset." if session.mask_inset else "Frame-aligned masks on the main feed."
+            elif command in {",", "."} and session.mask_engine is not None:
+                session.mask_opacity = min(1., max(0., session.mask_opacity + (.1 if command == "." else -.1)))
+                notice = f"Mask opacity: {session.mask_opacity:.0%}."
             elif command == "s":
                 try:
                     path = screenshot(session, output_dir)
@@ -233,7 +326,7 @@ def main(argv=None):
         exit_error = str(error)
     finally:
         if session is not None:
-            session.stop()
+            session.stop(timeout=15 if session.view().search.segment else 5)
             report = session.summary()
             exit_error = exit_error or report["capture_error"] or (
                 "Worker shutdown timed out." if report["workers_pending_shutdown"] else None

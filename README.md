@@ -3,15 +3,15 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.8-EE4C2C)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.12-5C3EE8)
 ![License](https://img.shields.io/badge/License-MIT-green)
-![Version](https://img.shields.io/badge/Version-0.2.1-blue)
-![Tests](https://img.shields.io/badge/Tests-34%20passed-brightgreen)
+![Version](https://img.shields.io/badge/Version-0.3.0-blue)
+![Tests](https://img.shields.io/badge/Tests-45%20passed-brightgreen)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D4)
 
 **Describe it. Find it. Track it.**
 
 VisionSearch AI is a local computer-vision tool that finds objects in images and webcam feeds from short text queries. Open-vocabulary detection helps when a fixed list of object classes cannot express what you want to find. The live preview updates independently of inference and can use optical flow to reduce box lag between AI results.
 
-**Version v0.2.1 · Phase 2.1 Completed · Windows x64**
+**v0.3.0 · Phase 3.1 · Windows x64**
 
 ## Features and status
 
@@ -19,10 +19,12 @@ VisionSearch AI is a local computer-vision tool that finds objects in images and
 - Live OpenCV webcam preview with independent capture and inference workers and bounded latest-frame buffering.
 - Optional phrase-scoped scoring, conservative synonyms, same-category duplicate filtering, CPU optical-flow tracking, and temporal confirmation.
 - Optional local CLIP crop verification for research experiments.
+- Optional SAM 2.1 Tiny instance masks for images and live video, with bounded temporal propagation and session-level object IDs.
+- Frame-aligned live masks using optical flow, adaptive re-detection, and an optional delayed SAM inset.
 - Annotated PNGs, JSON results, synchronized webcam screenshots, and session metrics.
 - CPU inference, CUDA acceleration, optional FP16 autocast, and offline use after setup.
 
-This release covers Phases 0 through 2.1. The [changelog](CHANGELOG.md) and phase reports describe completed milestones. The roadmap below lists future work.
+v0.3.0 includes Phases 3 and 3.1. The operator successfully tested a physical webcam, and the offline regression suite passed all 45 tests. Release details are in the [changelog](CHANGELOG.md).
 
 ## Stack and architecture
 
@@ -36,7 +38,7 @@ flowchart LR
     B --> D
     D --> P["Phrase scoring and filtering"]
     P --> V["Optional CLIP verification"]
-    V --> T["Optional optical flow and temporal confirmation"]
+    V --> T["Optical flow or optional SAM 2.1 mask tracking"]
     B --> R["Independent preview"]
     T --> R
     T --> O["Annotated PNG and JSON"]
@@ -114,6 +116,42 @@ This profile uses a 480 × 800 resize target. Move the phone and bottle, briefly
 
 Use `--preset balanced --precision fp32` for the 640 × 1024 option. On CPU, omit tracking if inference takes longer than the bounded frame history. `--clip-device cuda` or `--clip-device cpu` enables experimental verification after the optional checkpoint is cached.
 
+## Live segmentation
+
+Download the pinned optional Tiny checkpoint once. This uses the existing Windows environment and stores the roughly 156 MB Safetensors weights under the ignored cache.
+
+```powershell
+python -m scripts.download_models --sam2
+python -m scripts.download_models --sam2 --check-only
+python -m scripts.detect_image --image "test_images/test.jpeg" --query "Find a mobile phone and a water bottle" --device cuda --segment --offline
+python -m scripts.detect_webcam --camera 0 --query "Find a mobile phone and a water bottle" --device cuda --preset balanced --segment --tracking --offline
+```
+
+Supply a local image path for the static command. Live segmentation projects fresh SAM masks onto the latest camera frame with optical flow. Masks disappear when flow fails or SAM evidence expires. Use `--mask-inset` to see the original SAM output on its source frame. Screenshots export the frame that matches the masks, per-instance binary PNGs, a combined mask visualization, and JSON with the SAM source sequence and whether flow was used.
+
+| Live key | Segmentation action |
+| --- | --- |
+| **M** | Toggle segmentation. |
+| **V** | Cycle boxes, masks, both, contours, and original. |
+| **I** | Toggle the delayed inset. |
+| **T** | Toggle temporal SAM 2 tracking. With temporal tracking off, masks are independently seeded. |
+| **X** | Reset active tracking and object associations. |
+| **,** / **.** | Adjust mask opacity. |
+| **S** | Save frame-aligned results. The Phase 2 controls remain available. |
+
+For the RTX 2050, start with the default `lightweight` profile for two objects. Try `--segment-profile balanced` for three objects. CUDA webcam sessions launched with `--segment` default to FP16 autocast for both models. `--precision fp32 --sam-precision fp32` selects FP32 for comparison. The inference worker warms both models while capture and preview continue. Override the mask limits with `--max-objects`, `--mask-history`, `--mask-interval`, `--redetect-interval`, and `--mask-stale`. Use `--sam-device cpu` or `--sam-offload` when CUDA memory is limited. If SAM 2 fails to load or runs out of memory, live mode falls back to detection and reports the error.
+
+To run controlled video propagation or an asynchronous replay without opening a physical camera:
+
+```powershell
+$fixture = (Get-ChildItem checkpoints -Recurse -Filter coco_sample.png | Select-Object -First 1).FullName
+python -m scripts.benchmark_sam2 --image $fixture --video --objects 2 --frames 12 --output outputs/phase3_video_two.json
+python -m scripts.benchmark_phase3_live --image $fixture --output-dir outputs/phase3_1_replay_2 --objects 2 --seconds 8
+python -m scripts.benchmark_phase3_live --image $fixture --output-dir outputs/phase3_replay --loss
+```
+
+SAM propagation is bounded by the active object and frame limits. Reacquisition can assign a new ID after an object leaves the scene. See the [Phase 3.1 report](docs/PHASE_3_1_REPORT.md) for paired precision and replay results, and the [Phase 3 report](docs/PHASE_3_REPORT.md) for the original implementation.
+
 ## Verified benchmarks
 
 Measured on the RTX 2050 laptop. The physical camera measurement and the controlled replay measurements used different inputs.
@@ -125,8 +163,11 @@ Measured on the RTX 2050 laptop. The physical camera measurement and the control
 | Phase 2.1 native replay, baseline to tuned tracking profile | 1.37 to 2.00 AI FPS. Display changed from 25.70 to 22.46 FPS. |
 | Phase 2.1 controlled motion | Median box-center error fell from 64.8 px to 1.8 px over 16 frames. |
 | Phase 2.1 labeled evaluation, baseline to tuned profile | True positives stayed at 15, false positives fell from 3 to 0, and misses stayed at 3 across 17 cases. |
+| Phase 3 native replay, phase-2 optical flow to CUDA SAM 2 | Both captured at 21.38 FPS. SAM measured 1.50 mask FPS and 672 ms median mask age. |
+| Phase 3.1 SAM video FP32 to FP16 autocast | Median SAM call fell from 786 to 375 ms with two objects and from 1,189 to 529 ms with three. Minimum mask IoU against FP32 was 0.9895 on the controlled fixture. |
+| Phase 3.1 headless CUDA replay, two and three objects | 20.84 and 20.42 flow updates/s. Fresh SAM updates ran at 1.87/s in both runs. Peak reserved CUDA memory was 2,126 MiB. |
 
-These are local measurements from a small evaluation set. See the [Phase 0](docs/PHASE_0_REPORT.md), [Phase 1](docs/PHASE_1_REPORT.md), [Phase 2](docs/PHASE_2_REPORT.md), and [Phase 2.1](docs/PHASE_2_1_REPORT.md) reports for methodology, latency, memory, and accuracy trade-offs.
+These are local measurements from a small evaluation set. Phase 3 and 3.1 performance figures come from controlled replay and precision benchmarks. See the [Phase 3 report](docs/PHASE_3_REPORT.md) and [Phase 3.1 report](docs/PHASE_3_1_REPORT.md) for methodology, latency, memory, and accuracy limits.
 
 ## Tests and limitations
 
@@ -138,14 +179,14 @@ python -m unittest discover -v
 Remove-Item Env:HF_HUB_OFFLINE
 ```
 
-CUDA-specific tests require CUDA. The optional CLIP integration test requires the cached CLIP weights. The offline suite uses a public fixture and can run without a webcam.
+CUDA-specific tests require CUDA. The optional CLIP and SAM 2 integration tests require their cached weights. The offline suite uses a public fixture and can run without a webcam.
 
 Grounding DINO can misidentify objects, miss small objects, or respond differently to similar queries. Matching scores and CLIP similarities are uncalibrated. Optical flow can drift or lose objects under blur, occlusion, or large viewpoint changes. Camera and display FPS measure different stages. The benchmark results do not generalize to other scenes or devices. Local images, recordings, and generated outputs are excluded from Git.
 
 ## Roadmap
 
-- **Completed:** environment and checkpoint setup, static detection, asynchronous webcam inference, and Phase 2.1 accuracy and tracking experiments.
-- **Planned, pending approval:** SAM 2 segmentation and mask tracking, followed by broader real-world evaluation. The current tracking implementation uses OpenCV optical flow.
+- **Implemented:** Phases 0–2.1 detection and optical-flow tracking, Phase 3 opt-in SAM 2.1 segmentation, and Phase 3.1 frame-aligned live masks with CUDA autocast and adaptive re-detection.
+- **Further validation:** long-session stability and segmentation accuracy on a broader set of labeled scenes, including fast motion and heavy occlusion.
 
 ## Acknowledgements and license
 

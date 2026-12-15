@@ -2,6 +2,8 @@
 
 ## Models
 
+- **SAM 2.1 Hiera Tiny** by Meta AI. The pinned checkpoint and upstream project declare Apache License 2.0. Users download the official Safetensors conversion separately. Preserve the applicable upstream notices if redistributing code or weights. [Meta SAM 2](https://github.com/facebookresearch/sam2) · [Pinned checkpoint](https://huggingface.co/facebook/sam2.1-hiera-tiny/tree/de431c4043854a71d8101e17995dfe596bf101a5) · [Grounded SAM 2 pipeline reference](https://github.com/IDEA-Research/Grounded-SAM-2)
+
 - **Grounding DINO Tiny** by IDEA-Research. The pinned checkpoint declares Apache License 2.0. If redistributing the checkpoint or upstream code, follow the upstream license and preserve applicable copyright, license, and notice material. [Pinned model card](https://huggingface.co/IDEA-Research/grounding-dino-tiny/blob/a2bb814dd30d776dcf7e30523b00659f4f141c71/README.md) · [Reference repository](https://github.com/IDEA-Research/GroundingDINO)
 - **CLIP ViT-B/32** by OpenAI. The reference repository has an MIT license, with copyright © 2021 OpenAI. The pinned Hub checkpoint card provides research-use guidance and lists deployments, surveillance, and facial recognition as out of scope. Consult the checkpoint card before use or redistribution. The reference-code license alone does not establish separate checkpoint terms. [Reference-code license](https://github.com/openai/CLIP/blob/main/LICENSE) · [Pinned checkpoint card](https://huggingface.co/openai/clip-vit-base-patch32/blob/3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268/README.md)
 
