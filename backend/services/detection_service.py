@@ -18,17 +18,21 @@ class DetectionRun:
 
 
 class DetectionService:
-    def __init__(self, detector: GroundingDinoDetector):
+    def __init__(self, detector: GroundingDinoDetector, *, synonyms=False, verifier=None):
         self.detector = detector
+        self.synonyms = synonyms
+        self.verifier = verifier
 
     def detect(self, image_path: Path, text: str) -> DetectionRun:
         config = self.detector.config
         source = image_path.expanduser().absolute()
-        query = prepare_query(text)
+        query = prepare_query(text, synonyms=self.synonyms)
         started = perf_counter()
         image = load_image(source, config.max_image_pixels)
         decode_ms = (perf_counter() - started) * 1000
         inference = self.detector.detect(image, query)
+        if self.verifier:
+            inference = self.verifier.verify(image, query, inference)
         counts = Counter(phrase_key(detection.label) for detection in inference.detections)
         timings = replace(inference.timings,
                           preprocessing_ms=inference.timings.preprocessing_ms + decode_ms,
@@ -56,5 +60,6 @@ class DetectionService:
             "image_decode_ms": decode_ms,
             "model_load_ms": self.detector.model_load_ms,
             "cuda_memory": asdict(inference.cuda_memory) if inference.cuda_memory else None,
+            "verification_ms": inference.verification_ms,
         }
         return DetectionRun(image, result)

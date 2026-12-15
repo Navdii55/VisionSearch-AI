@@ -6,9 +6,13 @@ import cv2
 
 from backend.core.config import DetectionConfig
 from backend.models.grounding_dino.detector import GroundingDinoDetector
+from backend.models.sam2.predictor import Sam2Predictor
 from backend.services.detection_service import DetectionService
+from backend.services.segmentation import mask_artifacts, paint_masks, segment_image
+from backend.utils.image_utils import rgb_to_bgr
 from backend.utils.result_exporter import export_result
 from backend.utils.visualization import preview_image, render_detection
+from scripts.sam_arguments import SAM_ARGUMENTS, add_sam_arguments, sam_settings
 
 LOGGER = logging.getLogger("visionsearch")
 
@@ -35,17 +39,34 @@ def main(argv=None):
     parser.add_argument("--nms-iou", type=float)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--phrase-scoring", action="store_true", default=None)
+    parser.add_argument("--synonyms", action="store_true")
+    parser.add_argument("--clip-device", choices=("cpu", "cuda"))
+    add_sam_arguments(parser)
     args = parser.parse_args(argv)
     options = vars(args).copy()
-    for name in ("image", "query", "interactive", "preview"):
+    for name in ("image", "query", "interactive", "preview", "synonyms", "clip_device", *SAM_ARGUMENTS):
         options.pop(name)
     try:
         config = DetectionConfig.from_env(**{key: value for key, value in options.items() if value is not None})
-        service = DetectionService(GroundingDinoDetector(config))
+        detector = GroundingDinoDetector(config)
+        verifier = None
+        if args.clip_device:
+            from backend.models.clip.verifier import ClipVerifier
+            verifier = ClipVerifier(config.cache_dir, args.clip_device)
+        service = DetectionService(detector, synonyms=args.synonyms, verifier=verifier)
+        predictor = Sam2Predictor(sam_settings(args, detector)) if args.segment else None
     except (OSError, RuntimeError, ValueError) as error:
         parser.exit(1, f"Error: {error}\n")
     logging.basicConfig(level=config.log_level, format="%(levelname)s %(message)s")
+    try:
+        return run_queries(args, config, service, predictor)
+    finally:
+        if predictor is not None:
+            predictor.close()
 
+
+def run_queries(args, config, service, predictor):
     while True:
         query = args.query
         if args.interactive:
@@ -57,8 +78,17 @@ def main(argv=None):
                 return 0
         try:
             run = service.detect(args.image, query)
-            canvas = render_detection(run)
-            output = export_result(config.output_dir, run.result, canvas)
+            if predictor:
+                instances = segment_image(run, predictor)
+                bgr = rgb_to_bgr(run.image)
+                image = paint_masks(bgr, instances, args.mask_view, args.mask_opacity)
+                canvas = image if args.mask_view == "original" else render_detection(
+                    run, image=image, boxes=args.mask_view in {"boxes", "both"})
+                output = export_result(config.output_dir, run.result, canvas,
+                                       images=mask_artifacts(bgr, instances, args.mask_opacity))
+            else:
+                canvas = render_detection(run)
+                output = export_result(config.output_dir, run.result, canvas)
             count = run.result["total_detections"]
             label = "detection" if count == 1 else "detections"
             print(f"{count} {label} on {run.result['device']}. Saved to {output}", flush=True)

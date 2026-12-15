@@ -28,6 +28,8 @@ class SearchState:
     box_threshold: float
     text_threshold: float
     paused: bool = False
+    segment: bool = False
+    mask_tracking: bool = False
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class LiveDetection:
     inference: InferenceResult
     category_counts: dict[str, int]
     update_index: int = 0
+    segmentation: object | None = None
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,8 @@ class LiveView:
     error: str | None
     tracking: TrackingView | None = None
     tracking_fps: float = 0.
+    mask_instances: tuple | None = None
+    mask_inset: bool = False
 
 
 class Rate:
@@ -96,7 +101,8 @@ class WebcamSession:
     """One producer, one inference worker, and a nonblocking preview consumer."""
 
     def __init__(self, source, detector, *, query=None, min_interval=.5, stale_seconds=1.5,
-                 synonyms=False, tracking=False, confirmations=2, strong_score=.65, verifier=None):
+                 synonyms=False, tracking=False, confirmations=2, strong_score=.65, verifier=None,
+                 mask_engine=None, segment=False, mask_tracking=False, warmup=False):
         if not isfinite(min_interval) or min_interval < 0:
             raise ValueError("Minimum inference interval must be a finite number >= 0.")
         if not isfinite(stale_seconds) or stale_seconds <= 0:
@@ -111,14 +117,22 @@ class WebcamSession:
         self._condition = Condition()
         self.synonyms = synonyms
         self.verifier = verifier
+        self.mask_engine = mask_engine
+        self.warmup = warmup
+        self._warmup_ms = {}
+        self._mask_flow = None
+        if mask_engine is not None:
+            from backend.services.mask_tracking import MaskFlow
+            self._mask_flow = MaskFlow()
         self._tracker = TrackManager(confirmations, strong_score, stale_seconds) if tracking else None
         self._tracking_lock = Lock()
         self._tracking_generation = None
+        self._last_mask_flow_sequence = 0
         self._tracking_rate = Rate()
         self._history = deque(maxlen=HISTORY_LIMIT)
         query = prepare_query(query, synonyms=synonyms) if query is not None else None
         self._search = SearchState(0, monotonic(), query, detector.config.box_threshold,
-                                   detector.config.text_threshold)
+                                   detector.config.text_threshold, segment=segment, mask_tracking=mask_tracking)
         self._frame = self._paused_frame = self._result = self._telemetry = None
         self._infer_busy = False
         self._capture_error = self._inference_error = None
@@ -132,6 +146,7 @@ class WebcamSession:
         self._started_at = self._ended_at = None
         self._started_utc = None
         self._pending_workers = ()
+        self._mask_samples = deque(maxlen=512)
 
     def start(self):
         with self._condition:
@@ -141,7 +156,7 @@ class WebcamSession:
             self._started_utc = datetime.now(timezone.utc).isoformat()
             self._threads = (
                 Thread(target=self._capture, name="webcam-capture", daemon=True),
-                Thread(target=self._infer, name="webcam-inference", daemon=True),
+                Thread(target=self._run_inference, name="webcam-inference", daemon=True),
             )
             for worker in self._threads:
                 worker.start()
@@ -190,6 +205,12 @@ class WebcamSession:
             self._change(paused=paused)
             self._counts["pause_toggles"] += 1
 
+    def change_segmentation(self, *, toggle=False, tracking=False):
+        if self.mask_engine is None:
+            return
+        with self._condition:
+            self._change(segment=self._search.segment ^ toggle, mask_tracking=self._search.mask_tracking ^ tracking)
+
     def record_display(self):
         with self._condition:
             self._display_rate.record(monotonic())
@@ -199,14 +220,31 @@ class WebcamSession:
             return tuple(sample for timestamp, sample in self._latencies if start <= timestamp <= end)
 
     def view(self) -> LiveView:
-        if not self._tracker:
+        if not self._tracker and self._mask_flow is None:
             return self._read_view()[0]
         with self._tracking_lock:
             view, history, now, started = self._read_view()
             if self._tracking_generation != view.search.generation:
-                self._tracker.reset()
+                if self._tracker:
+                    self._tracker.reset()
                 self._tracking_generation = view.search.generation
                 self._tracking_rate.recent.clear()
+            if self._sam_requested(view.search):
+                instances, advanced = self._mask_flow.update(
+                    view.detection, view.frame, history)
+                with self._condition:
+                    if view.search.generation != self._search.generation:
+                        return self._read_view()[0]
+                    if (view.detection and monotonic() - view.detection.frame.captured_at >=
+                            self.mask_engine.settings.stale_seconds):
+                        return replace(view, detection=None, mask_instances=())
+                    if advanced and view.frame.sequence != self._last_mask_flow_sequence:
+                        self._last_mask_flow_sequence = view.frame.sequence
+                        self._tracking_rate.record(now)
+                    return replace(view, mask_instances=instances,
+                                   tracking_fps=self._tracking_rate.per_second(now, started))
+            if not self._tracker:
+                return view
             if not history or view.search.paused or view.search.query is None:
                 return replace(view, tracking=TrackingView())
             before = self._tracker.updates
@@ -224,8 +262,9 @@ class WebcamSession:
             frame = self._paused_frame if self._search.paused else self._frame
             detection = self._result
             age = now - detection.frame.captured_at if detection else None
+            stale = self.mask_engine.settings.stale_seconds if detection and detection.segmentation is not None else self.stale_seconds
             if detection and (
-                age >= self.stale_seconds or frame is None or frame.bgr.shape != detection.frame.bgr.shape
+                age >= stale or frame is None or frame.bgr.shape != detection.frame.bgr.shape
             ):
                 detection = None
             started = self._started_at if self._started_at is not None else now
@@ -233,7 +272,8 @@ class WebcamSession:
                             self._capture_rate.per_second(now, started),
                             self._display_rate.per_second(now, started),
                             self._infer_rate.per_second(now, started),
-                            age, self._infer_busy, self._capture_error or self._inference_error)
+                            age, self._infer_busy, self._capture_error or self._inference_error or (
+                                self.mask_engine.failure if self.mask_engine and self._search.segment else None))
             return view, tuple(self._history), now, started
 
     def summary(self):
@@ -245,10 +285,11 @@ class WebcamSession:
                 "started_at": self._started_utc, "duration_s": duration,
                 "capture": dict(self._capture_info), "device": str(self.detector.device),
                 "model_load_ms": self.detector.model_load_ms,
+                "warmup_ms": dict(self._warmup_ms),
                 "frames_captured": self._capture_rate.total, "frames_displayed": self._display_rate.total,
                 "inferences_completed": self._infer_rate.total, "events": dict(self._counts),
                 "tracking_updates": self._tracking_rate.total,
-                "tracking_history_limit": self._history.maxlen if self._tracker else 0,
+                "tracking_history_limit": self._history.maxlen if self._tracker or self._mask_flow else 0,
                 "mean_fps": {"capture": self._capture_rate.total / duration if duration else 0.,
                              "display": self._display_rate.total / duration if duration else 0.,
                              "inference": self._infer_rate.total / duration if duration else 0.},
@@ -259,6 +300,8 @@ class WebcamSession:
                 },
                 "peak_cuda_allocated_bytes": self._peak_allocated, "peak_cuda_reserved_bytes": self._peak_reserved,
                 "latest_telemetry": asdict(self._telemetry) if self._telemetry else None,
+                "mask_samples": list(self._mask_samples),
+                "segmentation_error": self.mask_engine.failure if self.mask_engine else None,
                 "capture_error": self._capture_error, "inference_error": self._inference_error,
                 "workers_pending_shutdown": self._pending_workers,
                 "search": asdict(self._search),
@@ -276,7 +319,9 @@ class WebcamSession:
                     now = monotonic()
                     bgr.setflags(write=False)
                     frame = Frame(self._capture_rate.total + 1, now, bgr)
-                    motion = MotionFrame.from_frame(frame) if self._tracker else None
+                    state = self._search
+                    flow = self._sam_requested(state) or self._tracker is not None
+                    motion = MotionFrame.from_frame(frame) if flow else None
                     with self._condition:
                         self._capture_rate.record(now)
                         self._frame = frame
@@ -292,6 +337,20 @@ class WebcamSession:
                 self.stopped.set()
                 self._condition.notify_all()
 
+    def _run_inference(self):
+        try:
+            self._infer()
+        finally:
+            if self.mask_engine is not None:
+                self.mask_engine.predictor.close()
+
+    def _detect_frame(self, image, state):
+        inference = self.detector.detect(image, state.query, thresholds=(state.box_threshold, state.text_threshold))
+        return self.verifier.verify(image, state.query, inference) if self.verifier is not None else inference
+
+    def _sam_requested(self, state):
+        return self.mask_engine is not None and state.segment and not self.mask_engine.failure
+
     def _infer(self):
         previous_frame = 0
         blocked_generation = None
@@ -301,35 +360,78 @@ class WebcamSession:
                 if self.stopped.is_set():
                     return
                 state = self._search
+                if self.mask_engine is not None and self.mask_engine.generation not in (None, state.generation):
+                    self.mask_engine.reset(state.generation)
                 frame = self._frame
                 now = monotonic()
-                ready = (state.query is not None and not state.paused and state.generation != blocked_generation
+                segment = self._sam_requested(state)
+                warming = self.warmup and segment and ("sam" not in self._warmup_ms or "dino" not in self._warmup_ms)
+                ready = ((state.query is not None or warming) and not state.paused and state.generation != blocked_generation
                          and frame is not None and frame.sequence > previous_frame
                          and frame.captured_at >= state.changed_at)
                 if not ready or now < next_start:
                     self._condition.wait(timeout=next_start - now if ready else None)
                     continue
                 previous_frame = frame.sequence
-                next_start = now + self.min_interval
+                next_start = now + (self.mask_engine.settings.mask_interval if segment else self.min_interval)
                 self._infer_busy = True
-                self._counts["inferences_started"] += 1
             try:
                 image = bgr_to_rgb(frame.bgr)
-                inference = self.detector.detect(image, state.query, thresholds=(state.box_threshold, state.text_threshold))
-                if self.verifier is not None:
-                    inference = self.verifier.verify(image, state.query, inference)
+                if self.warmup and segment and "sam" not in self._warmup_ms:
+                    started = monotonic()
+                    self.mask_engine.warmup(image)
+                    with self._condition:
+                        self._warmup_ms["sam"] = (monotonic() - started) * 1000
+                    next_start = 0.
+                    continue
+                if self.warmup and segment and "dino" not in self._warmup_ms:
+                    started = monotonic()
+                    self.detector.detect(image, state.query or prepare_query("an object"),
+                                         thresholds=(state.box_threshold, state.text_threshold))
+                    with self._condition:
+                        self._warmup_ms["dino"] = (monotonic() - started) * 1000
+                    next_start = 0.
+                    continue
+                with self._condition:
+                    self._counts["inferences_started"] += 1
+                if segment:
+                    inference, did_detect, mask_update = self.mask_engine.step(
+                        image, state.generation, state.mask_tracking, lambda: self._detect_frame(image, state),
+                        sequence=frame.sequence)
+                    if not did_detect and mask_update is None:
+                        continue
+                else:
+                    if self.mask_engine is not None and self.mask_engine.predictor.session is not None:
+                        self.mask_engine.reset(state.generation)
+                    inference, did_detect, mask_update = self._detect_frame(image, state), True, None
                 completed = monotonic()
                 telemetry = Telemetry.from_result(inference)
                 counts = dict(Counter(phrase_key(item.label) for item in inference.detections
                                       if item.verification is None or item.verification.status != "rejected"))
                 with self._condition:
-                    self._record_inference(completed, telemetry)
+                    if did_detect:
+                        self._record_inference(completed, telemetry)
+                    if mask_update is not None and mask_update.latency_ms > 0:
+                        self._mask_samples.append({
+                            "frame": frame.sequence, "latency_ms": mask_update.latency_ms,
+                            "age_ms": (completed - frame.captured_at) * 1000,
+                            "propagated": mask_update.propagated, "lost": mask_update.lost,
+                            "allocated": mask_update.allocated, "reserved": mask_update.reserved,
+                        })
+                        self._counts["mask_updates"] += 1
+                        if mask_update.propagated:
+                            self._counts["mask_propagations"] += 1
+                        if mask_update.allocated is not None:
+                            self._peak_allocated = max(self._peak_allocated or 0, mask_update.allocated)
+                            self._peak_reserved = max(self._peak_reserved or 0, mask_update.reserved)
+                    stale = self.mask_engine.settings.stale_seconds if mask_update is not None else self.stale_seconds
                     if self.stopped.is_set() or state.generation != self._search.generation:
                         self._counts["discarded_outdated"] += 1
-                    elif completed - frame.captured_at >= self.stale_seconds:
+                    elif completed - frame.captured_at >= stale:
                         self._counts["discarded_stale"] += 1
                     else:
-                        self._result = LiveDetection(frame, state, completed, inference, counts, self._infer_rate.total)
+                        self._result = LiveDetection(frame, state, completed, inference, counts,
+                                                     self._infer_rate.total, mask_update)
                         self._counts["published_results"] += 1
             except Exception as error:
                 with self._condition:

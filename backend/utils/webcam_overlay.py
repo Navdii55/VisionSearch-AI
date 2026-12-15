@@ -28,7 +28,10 @@ def render_webcam(frame, view, detections, device, *, synchronized=False, editor
     telemetry = view.telemetry
     latency = f"{telemetry.inference_ms:.0f} ms forward" if telemetry else "-- ms forward"
     detection_age = view.tracking.age_s if view.tracking is not None else view.detection_age_s
-    age = "-- age" if detection_age is None else f"{detection_age:.2f} s AI age"
+    sam = view.detection.segmentation if view.detection else None
+    age = "-- age" if detection_age is None else f"{detection_age:.2f} s {'mask' if sam is not None else 'AI'} age"
+    if sam is not None and view.detection_age_s is not None:
+        age = f"{view.detection_age_s:.2f} s mask age"
     memory = "CUDA memory --"
     if telemetry and telemetry.allocated_peak_bytes is not None:
         memory = (f"CUDA peak {telemetry.allocated_peak_bytes / 2**20:.0f} alloc / "
@@ -58,6 +61,14 @@ def render_webcam(frame, view, detections, device, *, synchronized=False, editor
                     for item in view.detection.inference.detections) if view.detection else 0
     if uncertain:
         count_status += f" | {uncertain} uncertain"
+    if sam is not None:
+        label = "propagated" if sam.propagated else "seed"
+        number = view.detection.frame.sequence
+        instances = sam.instances if view.mask_inset or view.mask_instances is None else view.mask_instances
+        alignment = ("screenshot" if synchronized else "delayed inset" if view.mask_inset else
+                     "aligned" if instances else "waiting for reliable masks")
+        count_status = (f"SAM {label} #{number} | {alignment} | {len(instances)} masks | "
+                        f"{sam.latency_ms:.0f} ms | {sam.lost} lost")
     lines = [
         f"{status}  |  {device}  |  {latency}  |  {age}{verification}",
         f"Camera {view.camera_fps:.1f} FPS  |  Display {view.display_fps:.1f} FPS  |  "
@@ -67,7 +78,8 @@ def render_webcam(frame, view, detections, device, *, synchronized=False, editor
         f"Query: {query}",
         f"New query: {editor}_" if editor is not None else
         "N query   Space pause   S screenshot   [ ] box   - = text   R clear   Q quit",
-        notice or view.error or ("Enter apply / Esc cancel" if editor is not None else ""),
+        notice or view.error or ("Enter apply / Esc cancel" if editor is not None else
+                                 "M segment  V view  I inset  T temporal  X reset  , . opacity" if view.search.segment else ""),
     ]
     for index, line in enumerate(lines, start=1):
         color = (140, 219, 241) if index == 1 else ((160, 196, 255) if index == 7 and line else (239, 241, 246))

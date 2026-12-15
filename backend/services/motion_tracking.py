@@ -57,7 +57,7 @@ def move_box(box, first: MotionFrame, second: MotionFrame):
     return move_boxes([box], first, second)[0]
 
 
-def move_boxes(boxes, first: MotionFrame, second: MotionFrame):
+def move_boxes(boxes, first: MotionFrame, second: MotionFrame, *, clip=True):
     results = [None] * len(boxes)
     if first.size != second.size or second.captured_at - first.captured_at > .40:
         return results
@@ -71,7 +71,8 @@ def move_boxes(boxes, first: MotionFrame, second: MotionFrame):
             continue
         x1, y1, x2, y2 = box
         roi = np.zeros_like(first.gray)
-        roi[int(y1 * sy):int(y2 * sy), int(x1 * sx):int(x2 * sx)] = 255
+        roi[max(0, int(y1 * sy)):max(0, int(y2 * sy)),
+            max(0, int(x1 * sx)):max(0, int(x2 * sx))] = 255
         points = cv2.goodFeaturesToTrack(first.gray, 16, .015, 4, mask=roi)
         if points is not None and len(points) >= 4:
             groups.append(points)
@@ -92,11 +93,11 @@ def move_boxes(boxes, first: MotionFrame, second: MotionFrame):
     for index, section in layout:
         delta = displacement[section][mask[section]]
         if len(delta) >= max(4, (section.stop - section.start) // 2):
-            results[index] = _translate(boxes[index], delta, sx, sy, width, height)
+            results[index] = _translate(boxes[index], delta, sx, sy, width, height, clip)
     return results
 
 
-def _translate(box, delta, sx, sy, width, height):
+def _translate(box, delta, sx, sy, width, height, clip):
     x1, y1, x2, y2 = box
     dx, dy = np.median(delta, axis=0)
     if np.median(np.linalg.norm(delta - (dx, dy), axis=1)) > 2.5:
@@ -107,10 +108,10 @@ def _translate(box, delta, sx, sy, width, height):
     moved_box = (max(0., x1 + dx), max(0., y1 + dy), min(float(width), x2 + dx), min(float(height), y2 + dy))
     if moved_box[2] - moved_box[0] < .65 * (x2 - x1) or moved_box[3] - moved_box[1] < .65 * (y2 - y1):
         return None
-    return moved_box
+    return moved_box if clip else (x1 + dx, y1 + dy, x2 + dx, y2 + dy)
 
 
-def _project(boxes, source_sequence, history):
+def project_boxes(boxes, source_sequence, history, *, clip=True):
     first = next((index for index, frame in enumerate(history) if frame.sequence == source_sequence), None)
     if first is None:
         return [None] * len(boxes)
@@ -118,7 +119,7 @@ def _project(boxes, source_sequence, history):
     stride = max(1, (len(path) - 1 + 5) // 6)
     hops = [*path[:-1:stride], path[-1]]
     for first, second in zip(hops, hops[1:]):
-        boxes = move_boxes(boxes, first, second)
+        boxes = move_boxes(boxes, first, second, clip=clip)
         if not any(box is not None for box in boxes):
             break
     return boxes
@@ -160,7 +161,7 @@ class TrackManager:
                 if track.state != "lost":
                     groups.setdefault(track.frame_sequence, []).append(index)
             for sequence, indices in groups.items():
-                projected = _project([self.tracks[index].box_xyxy for index in indices], sequence, history)
+                projected = project_boxes([self.tracks[index].box_xyxy for index in indices], sequence, history)
                 for index, box in zip(indices, projected, strict=True):
                     track = self.tracks[index]
                     advanced[index] = replace(track, box_xyxy=box, frame_sequence=current.sequence) if box else (
@@ -186,7 +187,7 @@ class TrackManager:
         confirmed = []
         eligible = [item for item in result.inference.detections[:MAX_TRACKS]
                     if not item.verification or item.verification.status == "verified"]
-        projected = _project([item.box_xyxy for item in eligible], result.frame.sequence, history)
+        projected = project_boxes([item.box_xyxy for item in eligible], result.frame.sequence, history)
         for detection, box in zip(eligible, projected, strict=True):
             if box is None:
                 continue
