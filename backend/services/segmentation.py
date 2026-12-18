@@ -8,7 +8,7 @@ import numpy as np
 from backend.models.sam2.config import MODEL_ID, MODEL_REVISION
 from backend.models.sam2.predictor import Mask
 from backend.services.query_processor import category_key
-from backend.utils.visualization import category_color
+from backend.utils.visualization import SEARCH_COLORS, category_color
 
 VIEWS = ("boxes", "masks", "both", "contours", "original")
 
@@ -33,20 +33,23 @@ class Instance:
                 "processing_timestamp": datetime.now(timezone.utc).isoformat()}
 
 
-def paint_masks(bgr, instances, view="both", opacity=.40, *, labels=True):
+def paint_masks(bgr, instances, view="both", opacity=.40, *, labels=True, roles=None):
     if not 0 <= opacity <= 1:
         raise ValueError("Mask opacity must be between 0 and 1.")
     if view in {"boxes", "original"}:
         return bgr
     canvas = bgr.copy()
     for item in instances:
+        role = roles.get(item.object_id, roles.get(item.detection.get("detection_id"))) if roles is not None else None
+        if roles is not None and role is None:
+            continue
         bitmap = item.mask.data
         if bitmap.shape != canvas.shape[:2]:
             raise ValueError("Mask does not match the displayed frame.")
         x, y, right, bottom = item.mask.box
         roi = canvas[y:bottom, x:right]
         bitmap = bitmap[y:bottom, x:right].astype(np.uint8)
-        color = category_color(item.object_id)
+        color = SEARCH_COLORS.get(role) or category_color(item.object_id)
         if view == "contours":
             contours, _ = cv2.findContours(bitmap, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE, offset=(x, y))
             cv2.drawContours(canvas, contours, -1, color, 2)
@@ -57,7 +60,7 @@ def paint_masks(bgr, instances, view="both", opacity=.40, *, labels=True):
             label = f"{item.object_id} {item.detection['label']} DINO {item.detection['matching_score']:.2f}"
             if item.mask.score is not None:
                 label += f" SAM {item.mask.score:.2f}"
-            label += f" {item.state}"
+            label += f" {role or item.state}"
             cv2.putText(canvas, label.encode("ascii", "replace").decode(), (x, max(18, y - 6)),
                         cv2.FONT_HERSHEY_SIMPLEX, .49, (0, 0, 0), 3, cv2.LINE_AA)
             cv2.putText(canvas, label.encode("ascii", "replace").decode(), (x, max(18, y - 6)),

@@ -17,6 +17,7 @@ from backend.core.device import resolve_device
 from backend.models.grounding_dino.detector import GroundingDinoDetector
 from backend.models.sam2.config import MODEL_ID as SAM_MODEL, MODEL_REVISION as SAM_REVISION
 from backend.models.sam2.predictor import Sam2Predictor
+from backend.services.intelligent_search import evaluate_search
 from backend.services.mask_tracking import MaskTracking
 from backend.services.segmentation import VIEWS, mask_artifacts, paint_masks
 from backend.services.query_processor import phrase_key
@@ -110,11 +111,55 @@ def overlay_detections(view):
                 for item in (view.detection.segmentation.instances if view.mask_instances is None else view.mask_instances)]
     if view.tracking is not None:
         return [{**asdict(track.detection), "box_xyxy": track.box_xyxy, "detection_id": track.track_id,
+                 "source_detection_id": track.detection.detection_id,
                  "state": track.state, "origin": track.origin, "source_sequence": track.source_sequence,
                  "source_monotonic_s": track.source_time, "frame_sequence": track.frame_sequence}
                 for track in view.tracking.tracks]
     return [asdict(item) for item in view.detection.inference.detections
             if item.verification is None or item.verification.status != "rejected"] if view.detection else []
+
+
+def search_view(view, rows, instances, frame):
+    query = view.search.query
+    if query is None or query.plan is None:
+        return None
+    detection = view.detection
+    evidence = (detection.colors or {}) if detection else {}
+    if view.tracking is not None:
+        evidence = {row["detection_id"]: evidence.get(row["source_detection_id"]) for row in rows
+                    if detection and row["source_sequence"] == detection.frame.sequence}
+    masks = {item.object_id: item.mask.data for item in instances}
+    areas = {item.object_id: item.mask.area for item in instances}
+    size = frame.bgr.shape[1::-1] if frame is not None else (1, 1)
+    result = evaluate_search(query.plan, rows, size, evidence, masks, areas=areas)
+    class_uncertain = detection and any(item.verification and item.verification.status == "uncertain"
+                                      for item in detection.inference.detections)
+    if not query.plan.unsupported and (detection is None or (
+        detection.segmentation is not None and
+        len(rows) < sum(item.verification is None or item.verification.status == "verified"
+                        for item in detection.inference.detections)
+    )):
+        result["status"] = "uncertain"
+        result["issues"].append("waiting for fresh geometry" if not detection else "some detections lack aligned masks")
+        if query.plan.rank or query.plan.references:
+            for row in result["objects"]:
+                if row["role"] == "match":
+                    row["role"] = "candidate"
+            result["matching_count"] = 0
+    if class_uncertain and not query.plan.unsupported and "target color or category uncertain" not in result["issues"]:
+        result["status"] = "uncertain"
+        result["issues"].append("CLIP classification uncertain")
+        if query.plan.rank or query.plan.references:
+            for row in result["objects"]:
+                if row["role"] == "match":
+                    row["role"] = "candidate"
+            result["matching_count"] = 0
+    result["geometry_frame_sequence"] = frame.sequence if frame is not None and detection else None
+    return result
+
+
+def search_overlays(search, rows):
+    return [row for row in search["objects"] if row["role"] in {"match", "reference"}] if search else rows
 
 
 def screenshot(session, output_dir):
@@ -133,17 +178,20 @@ def screenshot(session, output_dir):
         view = replace(view, telemetry=Telemetry.from_result(detection.inference))
     detections = overlay_detections(view)
     images = None
+    instances = (view.mask_instances if aligned else masks.instances) if masks is not None else ()
+    search = search_view(view, detections, instances, frame)
+    detections = search_overlays(search, detections)
+    roles = {row["detection_id"]: row["role"] for row in detections} if search else None
     if masks is not None:
         mode, opacity = session.mask_view, session.mask_opacity
-        instances = view.mask_instances if aligned else masks.instances
         images = mask_artifacts(frame.bgr, instances, opacity)
-        painted = replace(frame, bgr=paint_masks(frame.bgr, instances, mode, opacity))
+        painted = replace(frame, bgr=paint_masks(frame.bgr, instances, mode, opacity, roles=roles))
         canvas = frame.bgr if mode == "original" else render_webcam(
             painted, view, detections if mode in {"boxes", "both"} else [],
-            str(session.detector.device), synchronized=True)
+            str(session.detector.device), synchronized=True, search=search)
     else:
         canvas = render_webcam(frame, view, detections, str(session.detector.device),
-                               synchronized=detection is not None)
+                               synchronized=detection is not None, search=search)
     config = session.detector.config
     metadata = {
         "saved_at": datetime.now(timezone.utc).isoformat(),
@@ -176,20 +224,18 @@ def screenshot(session, output_dir):
                                     "flow_projected": frame.sequence != detection.frame.sequence,
                                     "objects": [item.metadata(frame.sequence, view.search.generation)
                                                 for item in instances]}
+    if search is not None:
+        metadata["intelligent_search"] = search
+        metadata["total_detections"] = search["matching_count"]
+        metadata["category_counts"] = dict(Counter(row["category"] for row in detections if row["role"] == "match"))
     return export_result(output_dir / "screenshots", metadata, canvas, images=images)
 
 
-def mask_preview(frame, detection, mode, opacity):
-    if frame is None or detection is None or detection.segmentation is None or mode == "original":
-        return frame
-    source = detection.frame.bgr
-    instances = detection.segmentation.instances
-    preview = paint_masks(source, instances, mode, opacity)
+def result_inset(frame, source, instances, rows, mode, opacity, roles=None):
+    preview = paint_masks(source, instances, mode, opacity, roles=roles) if instances else source
     height, width = preview.shape[:2]
     if mode in {"boxes", "both"}:
         preview = preview.copy()
-        rows = [{**item.detection, "box_xyxy": item.mask.box, "detection_id": item.object_id,
-                 "state": item.state} for item in instances]
         draw_boxes(preview, rows, (0, 0, width, height), .50)
     canvas = frame.bgr.copy()
     cols = max(1, canvas.shape[1] * 2 // 5)
@@ -200,17 +246,31 @@ def mask_preview(frame, detection, mode, opacity):
 
 def preview_canvas(view, mode, opacity, inset, device, **hud):
     frame = view.frame
+    detection = view.detection
+    masks = detection.segmentation if detection else None
+    plan = view.search.query.plan if view.search.query else None
+    source = bool(detection and ((masks is not None and inset) or
+                                  (plan and masks is None and view.tracking is None)))
+    if source:
+        view = replace(view, mask_instances=None, mask_inset=True)
+    elif masks is not None and view.mask_instances is None:
+        view = replace(view, mask_instances=())
+    instances = (masks.instances if source else view.mask_instances or ()) if masks is not None else ()
     drawn = overlay_detections(view)
-    if view.detection and view.detection.segmentation is not None:
-        if inset:
-            frame = mask_preview(frame, view.detection, mode, opacity)
-            view = replace(view, mask_inset=True)
-        elif view.mask_instances and mode != "original":
-            frame = replace(frame, bgr=paint_masks(frame.bgr, view.mask_instances, mode, opacity,
-                                                   labels=mode != "both"))
-        if inset or mode not in {"boxes", "both"}:
+    search = search_view(view, drawn, instances, detection.frame if source else frame)
+    drawn = search_overlays(search, drawn)
+    roles = {row["detection_id"]: row["role"] for row in drawn} if search else None
+    if source:
+        if mode != "original" or masks is None:
+            frame = result_inset(frame, detection.frame.bgr, instances, drawn, mode if masks else "boxes", opacity, roles)
+        drawn = []
+    elif masks is not None:
+        if instances and mode != "original":
+            frame = replace(frame, bgr=paint_masks(frame.bgr, instances, mode, opacity,
+                                                   labels=mode != "both", roles=roles))
+        if mode not in {"boxes", "both"}:
             drawn = []
-    return render_webcam(frame, view, drawn, device, **hud)
+    return render_webcam(frame, view, drawn, device, search=search, **hud)
 
 
 def run_preview(session, output_dir):

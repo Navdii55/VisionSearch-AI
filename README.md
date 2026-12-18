@@ -3,15 +3,15 @@
 ![PyTorch](https://img.shields.io/badge/PyTorch-2.8-EE4C2C)
 ![OpenCV](https://img.shields.io/badge/OpenCV-4.12-5C3EE8)
 ![License](https://img.shields.io/badge/License-MIT-green)
-![Version](https://img.shields.io/badge/Version-0.3.0-blue)
-![Tests](https://img.shields.io/badge/Tests-45%20passed-brightgreen)
+![Version](https://img.shields.io/badge/Version-0.4.0-blue)
+![Tests](https://img.shields.io/badge/Tests-53%20passed-brightgreen)
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D4)
 
 **Describe it. Find it. Track it.**
 
 VisionSearch AI is a local computer-vision tool that finds objects in images and webcam feeds from short text queries. Open-vocabulary detection helps when a fixed list of object classes cannot express what you want to find. The live preview updates independently of inference and can use optical flow to reduce box lag between AI results.
 
-**v0.3.0 · Phase 3.1 · Windows x64**
+**v0.4.0 · Phase 4 · Windows x64**
 
 ## Features and status
 
@@ -21,10 +21,11 @@ VisionSearch AI is a local computer-vision tool that finds objects in images and
 - Optional local CLIP crop verification for research experiments.
 - Optional SAM 2.1 Tiny instance masks for images and live video, with bounded temporal propagation and session-level object IDs.
 - Frame-aligned live masks using optical flow, adaptive re-detection, and an optional delayed SAM inset.
+- Intelligent search by colour, image-space relationship, apparent size, count, and exclusion.
 - Annotated PNGs, JSON results, synchronized webcam screenshots, and session metrics.
 - CPU inference, CUDA acceleration, optional FP16 autocast, and offline use after setup.
 
-v0.3.0 includes Phases 3 and 3.1. The operator successfully tested a physical webcam, and the offline regression suite passed all 45 tests. Release details are in the [changelog](CHANGELOG.md).
+v0.4.0 adds intelligent search to images and live video. The operator successfully completed physical webcam testing, and all 53 offline tests passed. Release details are in the [changelog](CHANGELOG.md).
 
 ## Stack and architecture
 
@@ -32,7 +33,8 @@ Python 3.12, PyTorch and Torchvision, Hugging Face Transformers and Hub, Groundi
 
 ```mermaid
 flowchart LR
-    Q["Text query"] --> D["Grounding DINO Tiny"]
+    Q["Text query"] --> A["Rule-based query parser"]
+    A --> D["Grounding DINO Tiny"]
     I["Local image"] --> D
     C["OpenCV webcam capture"] --> B["Latest-frame buffer"]
     B --> D
@@ -40,8 +42,10 @@ flowchart LR
     P --> V["Optional CLIP verification"]
     V --> T["Optical flow or optional SAM 2.1 mask tracking"]
     B --> R["Independent preview"]
-    T --> R
-    T --> O["Annotated PNG and JSON"]
+    T --> F["Colour evidence and geometry filters"]
+    A --> F
+    F --> R
+    F --> O["Annotated PNG and JSON"]
 ```
 
 ```text
@@ -152,6 +156,18 @@ python -m scripts.benchmark_phase3_live --image $fixture --output-dir outputs/ph
 
 SAM propagation is bounded by the active object and frame limits. Reacquisition can assign a new ID after an object leaves the scene. See the [Phase 3.1 report](docs/PHASE_3_1_REPORT.md) for paired precision and replay results, and the [Phase 3 report](docs/PHASE_3_REPORT.md) for the original implementation.
 
+## Intelligent search
+
+```powershell
+$fixture = (Get-ChildItem checkpoints -Recurse -Filter coco_sample.png | Select-Object -First 1).FullName
+.\.venv\Scripts\python.exe -m scripts.detect_image --image $fixture --query "Find the largest cat" --device cuda --segment --offline
+.\.venv\Scripts\python.exe -m scripts.detect_webcam --camera 0 --query "Find the black phone beside the white laptop" --device cuda --preset balanced --segment --segment-profile balanced --tracking --offline
+```
+
+Other queries include “How many blue bottles are visible?”, “Find all bottles except the red one”, and “Find the bottle between two laptops”. Match overlays are green and reference overlays are blue. The JSON result lists the matching count, detector scores, colour estimates, apparent pixel areas, condition outcomes, and uncertainty. Webcam exports record the colour source sequence separately from the tracked geometry sequence.
+
+Colour comes from SAM foreground pixels when available, with a conservative central-box estimate otherwise. Relative size and spatial relationships use the image plane. Missing or ambiguous references suppress the relationship match. The preview and JSON report unsupported conditions. See the [Phase 4 report](docs/PHASE_4_REPORT.md) for the supported grammar, measurements, and manual tests.
+
 ## Verified benchmarks
 
 Measured on the RTX 2050 laptop. The physical camera measurement and the controlled replay measurements used different inputs.
@@ -166,6 +182,7 @@ Measured on the RTX 2050 laptop. The physical camera measurement and the control
 | Phase 3 native replay, phase-2 optical flow to CUDA SAM 2 | Both captured at 21.38 FPS. SAM measured 1.50 mask FPS and 672 ms median mask age. |
 | Phase 3.1 SAM video FP32 to FP16 autocast | Median SAM call fell from 786 to 375 ms with two objects and from 1,189 to 529 ms with three. Minimum mask IoU against FP32 was 0.9895 on the controlled fixture. |
 | Phase 3.1 headless CUDA replay, two and three objects | 20.84 and 20.42 flow updates/s. Fresh SAM updates ran at 1.87/s in both runs. Peak reserved CUDA memory was 2,126 MiB. |
+| Phase 4 headless CUDA replay, three objects | Spatial searches rendered at 19.25–20.25 FPS, with 0.25 DINO and 2.00–2.13 SAM updates/s. Peak reserved memory was 2,126 MiB. |
 
 These are local measurements from a small evaluation set. Phase 3 and 3.1 performance figures come from controlled replay and precision benchmarks. See the [Phase 3 report](docs/PHASE_3_REPORT.md) and [Phase 3.1 report](docs/PHASE_3_1_REPORT.md) for methodology, latency, memory, and accuracy limits.
 
@@ -186,6 +203,7 @@ Grounding DINO can misidentify objects, miss small objects, or respond different
 ## Roadmap
 
 - **Implemented:** Phases 0–2.1 detection and optical-flow tracking, Phase 3 opt-in SAM 2.1 segmentation, and Phase 3.1 frame-aligned live masks with CUDA autocast and adaptive re-detection.
+- **Phase 4:** rule-based filters, colour estimates, apparent size comparisons, and explainable image-space search.
 - **Further validation:** long-session stability and segmentation accuracy on a broader set of labeled scenes, including fast motion and heavy occlusion.
 
 ## Acknowledgements and license

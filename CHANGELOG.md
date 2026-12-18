@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0 — Phase 4 Intelligent Search
+
+- Added rule-based visual search for colour, image-space relationships, counting, apparent size, and exclusions.
+- Added HSV colour estimates from SAM masks, conservative box fallback, and optional CLIP checks on low-confidence detections in commonly confused categories.
+- Added match and reference overlays and explainable JSON results for image and webcam searches. Live spatial checks follow tracked geometry while colour evidence retains its source frame.
+- Recorded successful operator webcam testing and 53 passing offline tests.
+
 ## v0.3.0 — Phases 3 and 3.1
 
 ### Phase 3

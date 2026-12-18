@@ -13,7 +13,7 @@ def _fit_text(text, pixels, scale):
     return text + "..."
 
 
-def render_webcam(frame, view, detections, device, *, synchronized=False, editor=None, notice=""):
+def render_webcam(frame, view, detections, device, *, synchronized=False, editor=None, notice="", search=None):
     height, width = frame.bgr.shape[:2] if frame is not None else (360, 640)
     canvas_width = max(640, width)
     scale = min(.76, canvas_width / 1340)
@@ -69,6 +69,11 @@ def render_webcam(frame, view, detections, device, *, synchronized=False, editor
                      "aligned" if instances else "waiting for reliable masks")
         count_status = (f"SAM {label} #{number} | {alignment} | {len(instances)} masks | "
                         f"{sam.latency_ms:.0f} ms | {sam.lost} lost")
+    if search is not None:
+        label = "Source inset | " if view.mask_inset and not synchronized else ""
+        count_status = f"{label}{search['matching_count']} matches"
+        if search["issues"]:
+            count_status += f" | {search['status']} (" + ", ".join(search["issues"]) + ")"
     lines = [
         f"{status}  |  {device}  |  {latency}  |  {age}{verification}",
         f"Camera {view.camera_fps:.1f} FPS  |  Display {view.display_fps:.1f} FPS  |  "

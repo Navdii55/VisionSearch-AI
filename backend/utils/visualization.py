@@ -13,6 +13,7 @@ from backend.utils.image_utils import rgb_to_bgr
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 PALE = (239, 241, 246)
 DARK = (28, 24, 23)
+SEARCH_COLORS = {"match": (126, 225, 134), "reference": (246, 196, 88)}
 
 
 def category_color(label: str) -> tuple[int, int, int]:
@@ -38,6 +39,9 @@ def render_detection(run: DetectionRun, *, image=None, boxes=True) -> np.ndarray
     chars = max(28, int((canvas_width - 42) / (13 * scale)))
     query_lines = textwrap.wrap(original, chars)
     count_lines = textwrap.wrap(counts, chars) or ["No matches"]
+    search = result.get("intelligent_search")
+    if search and search["issues"]:
+        count_lines += textwrap.wrap(", ".join(search["issues"]), chars)
     header = (len(query_lines) + len(count_lines) + 1) * line_height + 18
     canvas = np.full((height + header, canvas_width, 3), DARK, dtype=np.uint8)
     offset = (canvas_width - width) // 2
@@ -76,6 +80,7 @@ def draw_boxes(canvas, detections, image_rect, scale):
             color = (240, 219, 91)
         elif verification == "verified":
             color = (144, 237, 136)
+        color = SEARCH_COLORS.get(detection.get("role"), color)
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, max(2, thickness), cv2.LINE_AA)
         annotations.append((detection, x1, y1, y2, color))
 
@@ -83,7 +88,11 @@ def draw_boxes(canvas, detections, image_rect, scale):
     for detection, x1, y1, y2, color in annotations:
         label = detection["label"].encode("ascii", "replace").decode()
         verification = (detection.get("verification") or {}).get("status", "")
-        status = "/".join(part for part in (detection.get("state", ""), detection.get("origin", ""), verification) if part)
+        if detection.get("role"):
+            colors = (detection.get("estimated_color") or {}).get("colors", ())
+            status = " ".join((detection["role"], *colors))
+        else:
+            status = "/".join(part for part in (detection.get("state", ""), detection.get("origin", ""), verification) if part)
         suffix = f"  {status}" if status else ""
         text = f"#{detection['detection_id']}  {label}  {detection['matching_score']:.1%}{suffix}"
         (text_width, text_height), baseline = cv2.getTextSize(text, FONT, scale, thickness)
