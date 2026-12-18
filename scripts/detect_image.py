@@ -8,7 +8,7 @@ from backend.core.config import DetectionConfig
 from backend.models.grounding_dino.detector import GroundingDinoDetector
 from backend.models.sam2.predictor import Sam2Predictor
 from backend.services.detection_service import DetectionService
-from backend.services.segmentation import mask_artifacts, paint_masks, segment_image
+from backend.services.segmentation import mask_artifacts, paint_masks
 from backend.utils.image_utils import rgb_to_bgr
 from backend.utils.result_exporter import export_result
 from backend.utils.visualization import preview_image, render_detection
@@ -77,11 +77,13 @@ def run_queries(args, config, service, predictor):
             if not query.strip():
                 return 0
         try:
-            run = service.detect(args.image, query)
+            run = service.detect(args.image, query, predictor=predictor)
             if predictor:
-                instances = segment_image(run, predictor)
+                instances = run.instances
                 bgr = rgb_to_bgr(run.image)
-                image = paint_masks(bgr, instances, args.mask_view, args.mask_opacity)
+                roles = ({row["detection_id"]: row["role"] for row in run.result["detections"]}
+                         if "intelligent_search" in run.result else None)
+                image = paint_masks(bgr, instances, args.mask_view, args.mask_opacity, roles=roles)
                 canvas = image if args.mask_view == "original" else render_detection(
                     run, image=image, boxes=args.mask_view in {"boxes", "both"})
                 output = export_result(config.output_dir, run.result, canvas,
@@ -90,8 +92,11 @@ def run_queries(args, config, service, predictor):
                 canvas = render_detection(run)
                 output = export_result(config.output_dir, run.result, canvas)
             count = run.result["total_detections"]
-            label = "detection" if count == 1 else "detections"
+            search = run.result.get("intelligent_search")
+            label = ("match" if count == 1 else "matches") if search else ("detection" if count == 1 else "detections")
             print(f"{count} {label} on {run.result['device']}. Saved to {output}", flush=True)
+            if search and search["issues"]:
+                print(f"{search['status'].capitalize()} conditions — " + ", ".join(search["issues"]), flush=True)
             if args.preview:
                 try:
                     preview_image(canvas)

@@ -14,6 +14,7 @@ CLIP_REVISION = "3d74acf9a28c67741b2f4f2ea7635f0aaf6f0268"
 COMPETITORS = ("smartphone", "water bottle", "laptop", "person", "keyboard",
                "computer mouse", "pen", "backpack", "remote control", "cat", "background without an object")
 MAX_CROPS = 8
+AMBIGUOUS_CLASSES = {"smartphone", "remote control", "water bottle", "bottle", "cup", "laptop", "monitor"}
 
 
 def classify_crop(candidate, scores, *, floor_score=.22, margin=.018):
@@ -58,13 +59,20 @@ class ClipVerifier:
         return self._loaded
 
     @torch.inference_mode()
-    def verify(self, image, query, result):
-        if not result.detections:
+    def verify(self, image, query, result, *, ambiguous_only=False):
+        eligible = [index for index, row in enumerate(result.detections)
+                    if not ambiguous_only or (
+                        category_key(row.search_phrase or row.label) in AMBIGUOUS_CLASSES
+                        and row.matching_score < .65
+                    )][:MAX_CROPS]
+        if not eligible:
             return replace(result, verification_ms=0.)
         started = perf_counter()
         processor, model = self.load()
         requested = {category_key(phrase): None for phrase in query.phrases}
         choices = [name for name in COMPETITORS if not (name == "water bottle" and "bottle" in requested)]
+        if ambiguous_only:
+            choices.extend(("monitor", "cup", "jar"))
         categories = tuple(dict.fromkeys([*requested, *choices]))
         try:
             if not self._text_cache or self._text_cache[0] != categories:
@@ -75,8 +83,8 @@ class ClipVerifier:
             verified = []
             for index, detection in enumerate(result.detections):
                 candidate = category_key(detection.search_phrase or detection.label)
-                verdict = Verification("uncertain")
-                if index < MAX_CROPS and candidate in categories:
+                verdict = None if ambiguous_only and index not in eligible else Verification("uncertain")
+                if index in eligible and candidate in categories:
                     left, top, right, bottom = detection.box_xyxy
                     crop = image.crop((floor(left), floor(top), ceil(right), ceil(bottom)))
                     if min(crop.size) >= 8:

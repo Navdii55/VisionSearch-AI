@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import monotonic
+from time import monotonic, perf_counter
 
 import cv2
 import numpy as np
@@ -13,6 +13,7 @@ from backend.models.grounding_dino.detector import GroundingDinoDetector
 from backend.models.sam2.config import Sam2Settings
 from backend.models.sam2.predictor import Sam2Predictor
 from backend.services.mask_tracking import MaskTracking
+from backend.services.intelligent_search import color_evidence, evaluate_search
 from backend.services.query_processor import prepare_query
 from backend.services.webcam_session import WebcamSession
 from backend.utils.image_utils import bgr_to_rgb, load_image, rgb_to_bgr
@@ -34,6 +35,40 @@ def make_replay(path, image):
             writer.write(cv2.warpAffine(bgr, np.float32([[1, 0, dx], [0, 1, 0]]), (width, height)))
     finally:
         writer.release()
+
+
+def measure_conditions(image):
+    bgr = rgb_to_bgr(image)
+    text = "Find the remote control between two cats"
+    plan = prepare_query(text).plan
+    # The fixed regions exercise CPU costs independently of detector outcomes.
+    rows = [{"detection_id": index, "label": label, "matching_score": 1., "box_xyxy": box}
+            for index, (label, box) in enumerate((
+                ("cat", (342, 23, 636, 374)), ("cat", (12, 52, 317, 472)),
+                ("remote control", (187, 92, 266, 155)),
+            ))]
+    masks = {}
+    for row in rows:
+        x1, y1, x2, y2 = row["box_xyxy"]
+        bitmap = np.zeros(bgr.shape[:2], bool)
+        bitmap[y1:y2, x1:x2] = True
+        masks[row["detection_id"]] = bitmap
+    colors = color_evidence(bgr, rows, masks)
+    actions = {
+        "parse_ms": lambda: prepare_query(text),
+        "color_three_masks_ms": lambda: color_evidence(bgr, rows, masks),
+        "spatial_filter_ms": lambda: evaluate_search(plan, rows, image.size, colors),
+    }
+    timings = {}
+    for name, action in actions.items():
+        action()
+        samples = []
+        for _ in range(300):
+            started = perf_counter()
+            action()
+            samples.append((perf_counter() - started) * 1000)
+        timings[name] = latency_summary(samples)
+    return timings
 
 
 def measure(session, output, duration, preview):
@@ -157,6 +192,7 @@ def main():
     parser.add_argument("--loss", action="store_true")
     parser.add_argument("--objects", type=int, choices=(2, 3), default=2)
     parser.add_argument("--precision", choices=("fp32", "amp-fp16"), default="amp-fp16")
+    parser.add_argument("--query", default="a cat and a remote control")
     args = parser.parse_args()
     config = DetectionConfig.from_env(device="cuda", offline=True, short_edge=640, long_edge=1024,
                                       precision=args.precision)
@@ -172,7 +208,7 @@ def main():
         with TemporaryDirectory() as folder:
             clip = Path(folder) / "public_replay.avi"
             make_replay(clip, image)
-            query = "a cat and a remote control"
+            query = args.query
             baseline = WebcamSession(ReplaySource(clip), detector, query=query, min_interval=.10, tracking=True)
             candidate = WebcamSession(ReplaySource(clip), detector, query=query, min_interval=.10,
                                       mask_engine=MaskTracking(Sam2Predictor(sam, video=True)), segment=True,
@@ -181,6 +217,8 @@ def main():
             candidate.mask_view, candidate.mask_opacity = "both", .40
             report = {"baseline": measure(baseline, args.output_dir, args.seconds, args.preview),
                       "sam2": measure(candidate, args.output_dir, args.seconds, args.preview)}
+            if prepare_query(query).plan is not None:
+                report["intelligent_search_microbench"] = measure_conditions(image)
             name = "replay.json"
     (args.output_dir / name).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(args.output_dir / name)

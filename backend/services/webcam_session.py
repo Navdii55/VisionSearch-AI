@@ -8,6 +8,7 @@ from time import monotonic
 import numpy as np
 
 from backend.models.grounding_dino.detector import InferenceResult
+from backend.services.intelligent_search import color_evidence
 from backend.services.motion_tracking import HISTORY_LIMIT, MotionFrame, TrackManager, TrackingView
 from backend.services.query_processor import SearchQuery, phrase_key, prepare_query
 from backend.utils.image_utils import bgr_to_rgb
@@ -41,6 +42,7 @@ class LiveDetection:
     category_counts: dict[str, int]
     update_index: int = 0
     segmentation: object | None = None
+    colors: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -345,8 +347,10 @@ class WebcamSession:
                 self.mask_engine.predictor.close()
 
     def _detect_frame(self, image, state):
-        inference = self.detector.detect(image, state.query, thresholds=(state.box_threshold, state.text_threshold))
-        return self.verifier.verify(image, state.query, inference) if self.verifier is not None else inference
+        query = state.query.detector_query()
+        inference = self.detector.detect(image, query, thresholds=(state.box_threshold, state.text_threshold))
+        return (self.verifier.verify(image, query, inference, ambiguous_only=state.query.plan is not None)
+                if self.verifier is not None else inference)
 
     def _sam_requested(self, state):
         return self.mask_engine is not None and state.segment and not self.mask_engine.failure
@@ -366,7 +370,8 @@ class WebcamSession:
                 now = monotonic()
                 segment = self._sam_requested(state)
                 warming = self.warmup and segment and ("sam" not in self._warmup_ms or "dino" not in self._warmup_ms)
-                ready = ((state.query is not None or warming) and not state.paused and state.generation != blocked_generation
+                supported = state.query is not None and not (state.query.plan and state.query.plan.unsupported)
+                ready = ((supported or warming) and not state.paused and state.generation != blocked_generation
                          and frame is not None and frame.sequence > previous_frame
                          and frame.captured_at >= state.changed_at)
                 if not ready or now < next_start:
@@ -386,7 +391,7 @@ class WebcamSession:
                     continue
                 if self.warmup and segment and "dino" not in self._warmup_ms:
                     started = monotonic()
-                    self.detector.detect(image, state.query or prepare_query("an object"),
+                    self.detector.detect(image, state.query.detector_query() if supported else prepare_query("an object"),
                                          thresholds=(state.box_threshold, state.text_threshold))
                     with self._condition:
                         self._warmup_ms["dino"] = (monotonic() - started) * 1000
@@ -404,6 +409,17 @@ class WebcamSession:
                     if self.mask_engine is not None and self.mask_engine.predictor.session is not None:
                         self.mask_engine.reset(state.generation)
                     inference, did_detect, mask_update = self._detect_frame(image, state), True, None
+                colors = None
+                if state.query.plan and not state.query.plan.unsupported:
+                    masks = {}
+                    if mask_update is not None:
+                        rows = [{"detection_id": item.object_id, "box_xyxy": item.mask.box}
+                                for item in mask_update.instances]
+                        masks = {item.object_id: item.mask.data for item in mask_update.instances}
+                    else:
+                        rows = [{"detection_id": item.detection_id, "box_xyxy": item.box_xyxy}
+                                for item in inference.detections]
+                    colors = color_evidence(frame.bgr, rows, masks, frame.sequence)
                 completed = monotonic()
                 telemetry = Telemetry.from_result(inference)
                 counts = dict(Counter(phrase_key(item.label) for item in inference.detections
@@ -431,7 +447,7 @@ class WebcamSession:
                         self._counts["discarded_stale"] += 1
                     else:
                         self._result = LiveDetection(frame, state, completed, inference, counts,
-                                                     self._infer_rate.total, mask_update)
+                                                     self._infer_rate.total, mask_update, colors)
                         self._counts["published_results"] += 1
             except Exception as error:
                 with self._condition:
